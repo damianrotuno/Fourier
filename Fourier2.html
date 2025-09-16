@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Fourier Series Visualizer</title>
+  <style>
+    body { background: #222; color: #eee; font-family: sans-serif; }
+    #controls { text-align: center; margin: 10px; }
+    canvas { background: #111; display: block; margin: 20px auto; border-radius: 8px; }
+    button, input[type=range] { margin: 2px 4px; }
+    label { margin: 0 8px; }
+    .panel { margin: 10px auto; width: 650px; }
+  </style>
+</head>
+<body>
+  <h2 style="text-align:center;">Fourier Series Visualizer</h2>
+  <div id="controls" class="panel">
+    <button onclick="setWave('sine')">Sine</button>
+    <button onclick="setWave('triangle')">Triangle</button>
+    <button onclick="setWave('sawtooth')">Sawtooth</button>
+    <button onclick="setWave('square')">Square</button>
+    <button onclick="setWave('noise')">Noise</button>
+    <button onclick="setWave('rectify')">Rectify</button>
+    <button onclick="setWave('fullrect')">Full Rectify</button>
+    <button onclick="setWave('clip')">Clip</button>
+    <button onclick="setWave('resample')">Resample</button>
+    <button onclick="setWave('quantize')">Quantize</button>
+    <button onclick="setWave('clear')">Clear</button>
+  </div>
+  <div class="panel">
+    <label for="terms">Number of Terms:</label>
+    <input type="range" id="terms" min="1" max="60" value="30" oninput="drawAll()">
+    <span id="termValue">30</span>
+    <label for="freq">Frequency:</label>
+    <input type="range" id="freq" min="0" max="100" value="50" oninput="drawAll()">
+    <span id="freqValue">50</span>
+  </div>
+  <canvas id="fourierCanvas" width="600" height="400"></canvas>
+  <div class="panel" style="text-align:center;">
+    <b>Magnitudes</b> (white bars) &nbsp; | &nbsp; <b>Phases</b> (gray bars)
+  </div>
+  <canvas id="coefCanvas" width="600" height="120"></canvas>
+  <script>
+    // --- Parameters ---
+    const sampleCount = 720;
+    const halfSampleCount = sampleCount / 2;
+    const pi = Math.PI;
+    const step = 2 * pi / sampleCount;
+    const maxTerms = 60;
+
+    // --- State ---
+    let func = new Array(sampleCount + 1).fill(0);
+    let magcoef = new Array(maxTerms).fill(0);
+    let phasecoef = new Array(maxTerms).fill(0);
+
+    // --- DOM ---
+    const canvas = document.getElementById('fourierCanvas');
+    const ctx = canvas.getContext('2d');
+    const coefCanvas = document.getElementById('coefCanvas');
+    const coefCtx = coefCanvas.getContext('2d');
+    const termsSlider = document.getElementById('terms');
+    const termValue = document.getElementById('termValue');
+    const freqSlider = document.getElementById('freq');
+    const freqValue = document.getElementById('freqValue');
+
+    // --- Utility ---
+    function getFreq() {
+      // Similar to Java: (int) (27.5*Math.exp(freqBar.getValue()*0.04158883084))
+      return Math.round(27.5 * Math.exp(freqSlider.value * 0.04158883084));
+    }
+
+    // --- Waveform Generators ---
+    function setWave(type) {
+      switch(type) {
+        case 'sine':
+          for (let x = 0; x < sampleCount; x++)
+            func[x] = Math.sin((x - halfSampleCount) * step);
+          break;
+        case 'triangle':
+          for (let x = 0; x < halfSampleCount; x++) {
+            func[x] = (x * 2 - halfSampleCount) / halfSampleCount;
+            func[x + halfSampleCount] = ((halfSampleCount - x) * 2 - halfSampleCount) / halfSampleCount;
+          }
+          break;
+        case 'sawtooth':
+          for (let x = 0; x < sampleCount; x++)
+            func[x] = (x - halfSampleCount) / halfSampleCount;
+          break;
+        case 'square':
+          for (let x = 0; x < halfSampleCount; x++) {
+            func[x] = -1;
+            func[x + halfSampleCount] = 1;
+          }
+          break;
+        case 'noise':
+          let blockSize = 3;
+          for (let x = 0; x < sampleCount / blockSize; x++) {
+            let q = Math.random() * 2 - 1;
+            for (let i = 0; i < blockSize; i++)
+              func[x * blockSize + i] = q;
+          }
+          break;
+        case 'rectify':
+          for (let x = 0; x < sampleCount; x++)
+            if (func[x] < 0) func[x] = 0;
+          break;
+        case 'fullrect':
+          for (let x = 0; x < sampleCount; x++)
+            if (func[x] < 0) func[x] = -func[x];
+          break;
+        case 'clip':
+          let mult = 1.2;
+          for (let x = 0; x < sampleCount; x++) {
+            func[x] *= mult;
+            if (func[x] > 1) func[x] = 1;
+            if (func[x] < -1) func[x] = -1;
+          }
+          break;
+        case 'resample':
+          let chunksize = 60;
+          for (let x = 0; x < sampleCount; x += chunksize) {
+            for (let i = 1; i < chunksize; i++)
+              func[x + i] = func[x];
+          }
+          break;
+        case 'quantize':
+          for (let x = 0; x < sampleCount; x++)
+            func[x] = Math.round(func[x] * 2) / 2;
+          break;
+        case 'clear':
+          for (let x = 0; x <= sampleCount; x++)
+            func[x] = 0;
+          break;
+      }
+      func[sampleCount] = func[0];
+      transform();
+      drawAll();
+    }
+
+    // --- Fourier Transform (Discrete) ---
+    function transform() {
+      for (let y = 0; y < maxTerms; y++) {
+        let acoef = 0, bcoef = 0;
+        for (let x = 0; x <= sampleCount; x++) {
+          let simp = (x === 0 || x === sampleCount) ? 1 : ((x & 1) + 1) * 2;
+          let s = Math.cos(step * (x - halfSampleCount) * y);
+          acoef += s * func[x] * simp;
+        }
+        acoef = acoef * (2.0 / (3.0 * sampleCount));
+        for (let x = 0; x <= sampleCount; x++) {
+          let simp = (x === 0 || x === sampleCount) ? 1 : ((x & 1) + 1) * 2;
+          let s = Math.sin(step * (x - halfSampleCount) * y);
+          bcoef += s * func[x] * simp;
+        }
+        bcoef = bcoef * (2.0 / (3.0 * sampleCount));
+        if (Math.abs(acoef) < 1e-5) acoef = 0;
+        if (Math.abs(bcoef) < 1e-5) bcoef = 0;
+        if (y === 0) {
+          magcoef[0] = acoef / 2;
+          phasecoef[0] = 0;
+        } else {
+          magcoef[y] = Math.sqrt(acoef * acoef + bcoef * bcoef);
+          phasecoef[y] = Math.atan2(-bcoef, acoef);
+        }
+      }
+    }
+
+    // --- Drawing ---
+    function drawAll() {
+      termValue.textContent = termsSlider.value;
+      freqValue.textContent = getFreq();
+      drawWave();
+      drawCoefs();
+    }
+
+    function drawWave() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      // Draw axes
+      ctx.strokeStyle = "#444";
+      ctx.beginPath();
+      let midy = canvas.height / 6;
+      let ymult = canvas.height / 6 * 0.75;
+      for (let i = -1; i <= 1; i++) {
+        ctx.moveTo(0, midy + i * ymult);
+        ctx.lineTo(canvas.width, midy + i * ymult);
+      }
+      ctx.stroke();
+
+      // Draw original function (white)
+      ctx.strokeStyle = "#fff";
+      ctx.beginPath();
+      for (let i = 0; i <= sampleCount; i++) {
+        let x = canvas.width * i / sampleCount;
+        let y = midy - ymult * func[i];
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+
+      // Draw Fourier reconstruction (red)
+      ctx.strokeStyle = "#f44";
+      ctx.beginPath();
+      let terms = parseInt(termsSlider.value);
+      for (let i = 0; i <= sampleCount; i++) {
+        let x = canvas.width * i / sampleCount;
+        let dy = 0;
+        for (let j = 0; j < terms; j++) {
+          dy += magcoef[j] * Math.cos(step * (i - halfSampleCount) * j + phasecoef[j]);
+        }
+        let y = midy - ymult * dy;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+
+    function drawCoefs() {
+      coefCtx.clearRect(0, 0, coefCanvas.width, coefCanvas.height);
+      let terms = parseInt(termsSlider.value);
+      let termWidth = coefCanvas.width / terms;
+      let maxMag = Math.max(...magcoef.slice(0, terms), 1);
+      // Draw magnitudes (white bars)
+      for (let i = 0; i < terms; i++) {
+        let x = i * termWidth + termWidth / 4;
+        let y = coefCanvas.height / 2;
+        let h = -magcoef[i] / maxMag * (coefCanvas.height / 2 - 10);
+        coefCtx.fillStyle = "#fff";
+        coefCtx.fillRect(x, y, termWidth / 2, h);
+      }
+      // Draw phases (gray bars)
+      for (let i = 0; i < terms; i++) {
+        let x = i * termWidth + termWidth / 4;
+        let y = coefCanvas.height * 0.85;
+        let h = -phasecoef[i] / pi * (coefCanvas.height / 4);
+        coefCtx.fillStyle = "#aaa";
+        coefCtx.fillRect(x, y, termWidth / 2, h);
+      }
+    }
+
+    // --- Init ---
+    setWave('sawtooth');
+    drawAll();
+
+    // --- Sliders ---
+    termsSlider.addEventListener('input', drawAll);
+    freqSlider.addEventListener('input', drawAll);
+  </script>
+</body>
+</html>
